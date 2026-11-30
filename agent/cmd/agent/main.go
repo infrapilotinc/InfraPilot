@@ -166,10 +166,18 @@ func main() {
 		}
 	}()
 
-	// Start proxy syncer (HTTP polling fallback when gRPC streaming isn't available)
+	// Start proxy syncer (HTTP polling fallback for split deployments where the agent
+	// writes into an nginx dir the backend's gRPC config pushes don't reach). It is
+	// opt-in via INTERNAL_SERVICE_TOKEN: when it ran alongside the gRPC pushes it
+	// rewrote their configs with its own simpler template and deleted any it
+	// couldn't validate (e.g. wildcard domains).
 	if cfg.IsManagedProxy() && nginxController != nil {
-		proxySyncer := sync.NewProxySyncer(cfg.BackendHTTPURL, cfg.AgentID, nginxController, logger)
-		go proxySyncer.Start(ctx)
+		if cfg.InternalServiceToken != "" {
+			proxySyncer := sync.NewProxySyncer(cfg.BackendHTTPURL, cfg.AgentID, cfg.InternalServiceToken, nginxController, logger)
+			go proxySyncer.Start(ctx)
+		} else {
+			logger.Info("Proxy HTTP poller disabled (INTERNAL_SERVICE_TOKEN not set); relying on backend config pushes")
+		}
 	}
 
 	// Start log streamer (sends container logs to backend for persistence)
@@ -685,6 +693,10 @@ func (h *CommandHandler) handleNginxCommand(ctx context.Context, cmd *agentgrpc.
 				Message: "cannot write config: proxy is in external mode",
 			}
 		}
+		// Keep the current file so a config nginx rejects can be rolled back; leaving it in
+		// place would fail `nginx -t` for every later reload, for every host.
+		previous, readErr := os.ReadFile(nginxCmd.ConfigPath)
+		hadPrevious := readErr == nil
 		// Write config file
 		if err := h.nginx.WriteConfigFile(nginxCmd.ConfigPath, nginxCmd.ConfigContent); err != nil {
 			return &agentgrpc.CommandResult{
@@ -694,6 +706,13 @@ func (h *CommandHandler) handleNginxCommand(ctx context.Context, cmd *agentgrpc.
 		}
 		// Test config
 		if err := h.nginx.TestConfig(ctx); err != nil {
+			if hadPrevious {
+				if rbErr := h.nginx.WriteConfigFile(nginxCmd.ConfigPath, string(previous)); rbErr != nil {
+					h.logger.Error("Failed to restore previous nginx config", zap.Error(rbErr), zap.String("path", nginxCmd.ConfigPath))
+				}
+			} else {
+				os.Remove(nginxCmd.ConfigPath)
+			}
 			return &agentgrpc.CommandResult{
 				Success: false,
 				Message: fmt.Sprintf("config test failed: %v", err),

@@ -119,6 +119,8 @@ func (h *Handler) RegisterRoutes(r *gin.Engine) {
 				agents.DELETE("/:id/proxies/:pid", h.RequireModifyProxy(), h.deleteProxyHost)
 				agents.POST("/:id/proxies/:pid/ssl", h.RequireModifyProxy(), h.requestSSL)
 				agents.POST("/:id/proxies/:pid/ssl/wildcard", h.RequireModifyProxy(), h.applyWildcardSSL)
+				agents.GET("/:id/proxies/:pid/certificate", h.getProxyCertificate)
+				agents.PUT("/:id/proxies/:pid/certificate", h.RequireModifyProxy(), h.setProxyCertificate)
 				agents.GET("/:id/proxies/:pid/config", h.getProxyConfig)
 				agents.POST("/:id/proxies/:pid/config/preview", h.RequireModifyProxy(), h.previewProxyConfig)
 				agents.POST("/:id/proxies/:pid/test", h.RequireModifyProxy(), h.testProxyConfig)
@@ -217,6 +219,7 @@ func (h *Handler) RegisterRoutes(r *gin.Engine) {
 
 				agents.GET("/:id/webhooks", h.listWebhooks)
 				agents.POST("/:id/webhooks", h.RequireModifyContainers(), h.createWebhook)
+				agents.GET("/:id/webhooks/stats", h.getWebhookStats)
 				agents.GET("/:id/webhooks/:wid", h.getWebhook)
 				agents.PUT("/:id/webhooks/:wid", h.RequireModifyContainers(), h.updateWebhook)
 				agents.DELETE("/:id/webhooks/:wid", h.RequireModifyContainers(), h.deleteWebhook)
@@ -339,6 +342,8 @@ func (h *Handler) RegisterRoutes(r *gin.Engine) {
 				// License key management
 				settings.GET("/license", h.getLicenseSettings)
 				settings.PUT("/license", h.updateLicenseKey)
+				settings.POST("/license/connect", h.connectAccount)
+				settings.POST("/license/connect/verify", h.connectAccountVerify)
 
 				// Live CE→EE upgrade (SSE progress + auto-revert). CE only.
 				settings.GET("/license/upgrade", h.upgradeToEnterprise)

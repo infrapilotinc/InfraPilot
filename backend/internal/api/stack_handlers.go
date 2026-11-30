@@ -54,6 +54,9 @@ type Stack struct {
 	// RedeployServices is the persisted default service-name selection for stack-level
 	// redeploy; nil means "all services" (never explicitly saved yet).
 	RedeployServices []string `json:"redeploy_services,omitempty"`
+	// Files are the stack's saved companion files (v3/45), returned so the edit wizard can pre-fill
+	// the Files step instead of asking for every bind-mounted script again.
+	Files []StackFile `json:"files,omitempty"`
 }
 
 type CreateStackRequest struct {
@@ -65,7 +68,8 @@ type CreateStackRequest struct {
 	SkipScanning bool              `json:"skip_scanning,omitempty"`
 	// Stack companion files (v3/45): the files this compose bind-mounts (init scripts, entrypoints,
 	// configs), keyed by their relative bind source ("./scripts/db-init.sh" → path "scripts/db-init.sh").
-	// The agent materializes them on the host at deploy; never persisted with the stack.
+	// The agent materializes them on the host at deploy; also saved on the stack row (stacks.files)
+	// so redeploys and the edit wizard can reuse them.
 	Files []StackFile `json:"files,omitempty"`
 }
 
@@ -843,6 +847,37 @@ func (h *Handler) createStack(c *gin.Context) {
 	// Marshal variables to JSON
 	variablesJSON, _ := json.Marshal(req.Variables)
 
+	// Persist the companion files the compose actually needs (stacks.files, migration 053) so
+	// "keep same" redeploys and the edit wizard don't require re-uploading them.
+	var filesJSON []byte
+	if len(parsed.RequiredFiles) > 0 {
+		saved := make([]StackFile, 0, len(parsed.RequiredFiles))
+		for _, rf := range parsed.RequiredFiles {
+			f := fileMap[rf.Path]
+			saved = append(saved, StackFile{Path: rf.Path, Content: f.Content, Mode: f.Mode})
+		}
+		filesJSON, _ = json.Marshal(saved)
+	}
+
+	// Remember which deploy webhooks point at the stack being replaced before deleting it:
+	// webhook_configs.stack_id is ON DELETE SET NULL, so without this an edit through the
+	// deploy wizard silently detached them and they fell back to the standalone path (no
+	// container config, or a literal "*" service for all-services webhooks).
+	var linkedWebhookIDs []uuid.UUID
+	if rows, err := h.db.Query(c.Request.Context(), `
+		SELECT w.id FROM webhook_configs w
+		JOIN stacks s ON s.id = w.stack_id
+		WHERE s.org_id = $1 AND s.agent_id = $2 AND s.name = $3 AND s.environment = $4
+	`, orgID, agentID, req.Name, req.Environment); err == nil {
+		for rows.Next() {
+			var id uuid.UUID
+			if rows.Scan(&id) == nil {
+				linkedWebhookIDs = append(linkedWebhookIDs, id)
+			}
+		}
+		rows.Close()
+	}
+
 	// Remove previous stacks with the same name+environment so redeploys don't accumulate rows
 	_, _ = h.db.Exec(c.Request.Context(), `
 		DELETE FROM stacks
@@ -855,18 +890,27 @@ func (h *Handler) createStack(c *gin.Context) {
 		INSERT INTO stacks (
 			org_id, agent_id, name, environment,
 			compose_yaml, variables, service_count,
-			status, deployed_by, skip_scanning
+			status, deployed_by, skip_scanning, files
 		)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending', $8, $9)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending', $8, $9, $10)
 		RETURNING id
 	`, orgID, agentID, req.Name, req.Environment,
-		req.ComposeYAML, variablesJSON, enabledCount, userID, req.SkipScanning,
+		req.ComposeYAML, variablesJSON, enabledCount, userID, req.SkipScanning, filesJSON,
 	).Scan(&stackID)
 
 	if err != nil {
 		h.logger.Error("Failed to create stack", zap.Error(err))
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to create stack"})
 		return
+	}
+
+	if len(linkedWebhookIDs) > 0 {
+		if _, err := h.db.Exec(c.Request.Context(),
+			`UPDATE webhook_configs SET stack_id = $1, updated_at = NOW() WHERE id = ANY($2)`,
+			stackID, linkedWebhookIDs,
+		); err != nil {
+			h.logger.Warn("Failed to re-link deploy webhooks to replaced stack", zap.String("stack_id", stackID.String()), zap.Error(err))
+		}
 	}
 
 	h.logger.Info("Stack created",
@@ -1267,6 +1311,7 @@ func (h *Handler) getManagedStack(c *gin.Context) {
 	var s Stack
 	var variablesJSON []byte
 	var redeployServicesJSON []byte
+	var filesJSON []byte
 
 	err := h.db.QueryRow(c.Request.Context(), `
 		SELECT id, org_id, agent_id, name, environment,
@@ -1274,7 +1319,7 @@ func (h *Handler) getManagedStack(c *gin.Context) {
 		       service_count, running_count, failed_count,
 		       status, status_message,
 		       deployed_by, deployed_at, created_at, updated_at,
-		       redeploy_services
+		       redeploy_services, files
 		FROM stacks
 		WHERE id = $1 AND org_id = $2 AND agent_id = $3
 	`, stackID, orgID, agentID).Scan(
@@ -1283,7 +1328,7 @@ func (h *Handler) getManagedStack(c *gin.Context) {
 		&s.ServiceCount, &s.RunningCount, &s.FailedCount,
 		&s.Status, &s.StatusMessage,
 		&s.DeployedBy, &s.DeployedAt, &s.CreatedAt, &s.UpdatedAt,
-		&redeployServicesJSON,
+		&redeployServicesJSON, &filesJSON,
 	)
 
 	if err != nil {
@@ -1298,6 +1343,14 @@ func (h *Handler) getManagedStack(c *gin.Context) {
 	}
 	if len(redeployServicesJSON) > 0 {
 		json.Unmarshal(redeployServicesJSON, &s.RedeployServices)
+	}
+	if len(filesJSON) > 0 {
+		json.Unmarshal(filesJSON, &s.Files)
+	}
+	if len(s.Files) == 0 {
+		// Stacks deployed before files were saved on the row: recover the content from the
+		// services' latest container_config, which carries each companion file it mounted.
+		s.Files = h.recoverStackFiles(c.Request.Context(), s.ID, s.Name)
 	}
 
 	// Get associated deployments
@@ -1339,6 +1392,49 @@ func (h *Handler) getManagedStack(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, s)
+}
+
+// recoverStackFiles rebuilds a stack's companion files from the latest deployment row of each
+// service: buildServiceDeployConfig attaches every companion file's content to the bind-mount
+// volume it rewrote to <stackFilesBasePath>/<stackDir>/<path>. Best-effort; nil on any error.
+func (h *Handler) recoverStackFiles(ctx context.Context, stackID uuid.UUID, stackName string) []StackFile {
+	rows, err := h.db.Query(ctx, `
+		SELECT DISTINCT ON (service_name) container_config
+		FROM deployments
+		WHERE stack_id = $1
+		ORDER BY service_name, created_at DESC
+	`, stackID)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+
+	prefix := stackFilesBasePath + "/" + sanitizeStackDirName(stackName) + "/"
+	seen := map[string]bool{}
+	var out []StackFile
+	for rows.Next() {
+		var raw []byte
+		if err := rows.Scan(&raw); err != nil || len(raw) == 0 {
+			continue
+		}
+		var cfg DeploymentContainerConfig
+		if err := json.Unmarshal(raw, &cfg); err != nil {
+			continue
+		}
+		for _, v := range cfg.Volumes {
+			if v.Content == nil || v.HostPath == nil || !strings.HasPrefix(*v.HostPath, prefix) {
+				continue
+			}
+			path := strings.TrimPrefix(*v.HostPath, prefix)
+			if seen[path] {
+				continue
+			}
+			seen[path] = true
+			out = append(out, StackFile{Path: path, Content: *v.Content, Mode: v.FileMode})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
+	return out
 }
 
 // ==================== Get Stack Progress ====================
@@ -1706,7 +1802,24 @@ func (h *Handler) runStackRedeployPipeline(ctx context.Context, orgID, stackID u
 		}
 	}
 
-	// Recompute running/failed across the current head of every service in the stack.
+	running, failed := h.recomputeStackStatus(ctx, stackID)
+
+	logger.Info("Stack redeploy pipeline completed",
+		zap.Int("redeployed", len(targets)),
+		zap.Int("running", running),
+		zap.Int("failed", failed),
+	)
+}
+
+// recomputeStackStatus re-tallies running/failed across the current head of every service
+// in a stack and updates stacks.status/status_message/running_count/failed_count. Shared by
+// runStackRedeployPipeline (after a manual redeploy) and the webhook receiver (after a
+// stack-linked webhook triggers one service's redeploy) so both paths keep the stack's own
+// dashboard view in sync the same way, instead of only the pipeline that happened to trigger
+// the deploy knowing to update it.
+func (h *Handler) recomputeStackStatus(ctx context.Context, stackID uuid.UUID) (running, failed int) {
+	logger := h.logger.With(zap.String("stack_id", stackID.String()))
+
 	rows, err := h.db.Query(ctx, `
 		SELECT status FROM (
 			SELECT DISTINCT ON (service_name) service_name, status
@@ -1716,12 +1829,12 @@ func (h *Handler) runStackRedeployPipeline(ctx context.Context, orgID, stackID u
 		) heads
 	`, stackID)
 	if err != nil {
-		logger.Error("Failed to recompute stack status after redeploy", zap.Error(err))
-		return
+		logger.Error("Failed to recompute stack status", zap.Error(err))
+		return 0, 0
 	}
 	defer rows.Close()
 
-	total, running, failed := 0, 0, 0
+	total := 0
 	for rows.Next() {
 		var status string
 		if err := rows.Scan(&status); err != nil {
@@ -1752,15 +1865,10 @@ func (h *Handler) runStackRedeployPipeline(ctx context.Context, orgID, stackID u
 		SET status = $1, status_message = $2, running_count = $3, failed_count = $4, deployed_at = NOW(), updated_at = NOW()
 		WHERE id = $5
 	`, finalStatus, finalMessage, running, failed, stackID); err != nil {
-		logger.Error("Failed to update final stack status after redeploy", zap.Error(err))
+		logger.Error("Failed to update stack status", zap.Error(err))
 	}
 
-	logger.Info("Stack redeploy pipeline completed",
-		zap.String("status", string(finalStatus)),
-		zap.Int("redeployed", len(targets)),
-		zap.Int("running", running),
-		zap.Int("failed", failed),
-	)
+	return running, failed
 }
 
 // ==================== Delete Stack ====================

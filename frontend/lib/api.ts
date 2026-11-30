@@ -174,6 +174,7 @@ export interface ProxyHost {
   access_log: boolean;
   error_log: boolean;
   log_format?: string;
+  custom_config?: string;
   is_system_proxy: boolean;
   status: string;
   created_at: string;
@@ -569,6 +570,30 @@ export interface SSLCertificateRecord {
   auto_detected: boolean;
   created_at: string;
   updated_at: string;
+}
+
+// A certificate a proxy is using, or could be switched to
+export interface ProxyCertificateOption {
+  id?: string;
+  name: string;
+  cert_path: string;
+  key_path: string;
+  issuer?: string;
+  subject?: string;
+  sans: string[];
+  expires_at?: string;
+  days_left: number;
+  is_wildcard: boolean;
+  covers_domain: boolean;
+}
+
+export interface ProxyCertificate {
+  domain: string;
+  ssl_enabled: boolean;
+  mode: "auto" | "pinned";
+  current?: ProxyCertificateOption;
+  error?: string;
+  available: ProxyCertificateOption[];
 }
 
 export interface SSLCertificateScanResult {
@@ -1076,6 +1101,7 @@ export interface Deployment {
   updated_at: string;
   stack_id?: string;
   service_order?: number;
+  webhook_event_id?: string;
 }
 
 export interface ScanResult {
@@ -3436,6 +3462,8 @@ export interface ManagedStack {
   // Persisted default service-name selection for stack-level redeploy; absent/empty means
   // "all services" (never explicitly saved yet).
   redeploy_services?: string[];
+  // Saved companion files (v3/45), so the edit wizard can pre-fill the Files step.
+  files?: StackFile[];
 }
 
 export interface CreateStackRequest {
@@ -3766,6 +3794,9 @@ export const api = {
       basic_auth_realm: string;
       basic_auth_excluded_paths: string[];
       bearer_auth_enabled: boolean;
+      access_log: boolean;
+      error_log: boolean;
+      custom_config: string;
       status: string;
     }>
   ) =>
@@ -3800,6 +3831,22 @@ export const api = {
       method: "POST",
       body: JSON.stringify(data),
     }),
+
+  getProxyCertificate: (agentId: string, proxyId: string) =>
+    fetchAPI<ProxyCertificate>(`/agents/${agentId}/proxies/${proxyId}/certificate`),
+
+  setProxyCertificate: (
+    agentId: string,
+    proxyId: string,
+    data: { auto: true } | { cert_path: string }
+  ) =>
+    fetchAPI<{ message: string; domain: string }>(
+      `/agents/${agentId}/proxies/${proxyId}/certificate`,
+      {
+        method: "PUT",
+        body: JSON.stringify(data),
+      }
+    ),
 
   getProxyConfig: (agentId: string, proxyId: string) =>
     fetchAPI<{ domain: string; config: string }>(
@@ -4401,6 +4448,18 @@ export const api = {
       method: "PUT",
       body: JSON.stringify({ key }),
     }),
+  // Post-setup free Community key: email a 6-digit code, then verify it. Unlocks the
+  // connected features (alert channels). super_admin only.
+  connectAccount: (email: string) =>
+    fetchAPI<{ status: string }>("/settings/license/connect", {
+      method: "POST",
+      body: JSON.stringify({ email }),
+    }),
+  connectAccountVerify: (email: string, code: string) =>
+    fetchAPI<CommunitySignupVerifyResponse>("/settings/license/connect/verify", {
+      method: "POST",
+      body: JSON.stringify({ email, code }),
+    }),
   // Outcome recorded by the CE→EE switch helper; polled across the restart.
   getUpgradeStatus: () =>
     fetchAPI<UpgradeStatus>("/settings/license/upgrade/status"),
@@ -4650,11 +4709,12 @@ export const api = {
   getPolicyStats: () => fetchAPI<PolicyStats>("/policies/stats"),
 
   // Deployments
-  getDeployments: (agentId: string, params?: { service?: string; environment?: string; status?: string }) => {
+  getDeployments: (agentId: string, params?: { service?: string; environment?: string; status?: string; source?: string }) => {
     const searchParams = new URLSearchParams();
     if (params?.service) searchParams.set("service", params.service);
     if (params?.environment) searchParams.set("environment", params.environment);
     if (params?.status) searchParams.set("status", params.status);
+    if (params?.source) searchParams.set("source", params.source);
     const query = searchParams.toString();
     return fetchAPI<Deployment[]>(`/agents/${agentId}/deployments${query ? `?${query}` : ""}`);
   },
