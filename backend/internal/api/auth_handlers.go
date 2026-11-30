@@ -3,6 +3,7 @@ package api
 import (
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"fmt"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/pquerna/otp/totp"
+	qrcode "github.com/skip2/go-qrcode"
 	"go.uber.org/zap"
 )
 
@@ -228,9 +230,18 @@ func (h *Handler) setupMFA(c *gin.Context) {
 		return
 	}
 
+	// Render the QR code here: the otpauth URL carries the TOTP secret, so it must
+	// not be handed to a third-party QR image service.
+	png, err := qrcode.Encode(key.URL(), qrcode.Medium, 256)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to render QR code"})
+		return
+	}
+
 	c.JSON(http.StatusOK, gin.H{
 		"secret":  key.Secret(),
 		"otpauth": key.URL(),
+		"qr_code": "data:image/png;base64," + base64.StdEncoding.EncodeToString(png),
 	})
 }
 

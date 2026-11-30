@@ -90,6 +90,9 @@ func (h *Handler) RegisterRoutes(r *gin.Engine) {
 			authGroup.POST("/verify-confirmation-otp", h.AuthMiddleware(), h.verifyConfirmationOTP)
 		}
 
+		// Mobile app pairing (public - the single-use pairing code is the credential)
+		v1.POST("/mobile/pair", h.redeemMobilePairing)
+
 		// Webhook receiver (public - uses signature verification)
 		webhooks := v1.Group("/webhooks")
 		{
@@ -303,6 +306,10 @@ func (h *Handler) RegisterRoutes(r *gin.Engine) {
 			protected.GET("/api-keys", h.listAPIKeys)
 			protected.POST("/api-keys", h.createAPIKey)
 			protected.DELETE("/api-keys/:id", h.deleteAPIKey)
+
+			// Mobile app pairing (devices are revoked with DELETE /api-keys/:id)
+			protected.POST("/mobile/pairing", h.createMobilePairing)
+			protected.GET("/mobile/devices", h.listMobileDevices)
 
 			// Container Registries
 			registries := protected.Group("/registries")

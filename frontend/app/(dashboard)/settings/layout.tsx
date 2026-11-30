@@ -2,7 +2,7 @@
 
 import { ReactNode } from "react";
 import { usePathname, useRouter } from "next/navigation";
-import { Globe, Crown, Shield, FileText, Users, Server, Activity } from "lucide-react";
+import { Globe, Crown, Shield, FileText, Users, Server, Activity, Smartphone } from "lucide-react";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { Breadcrumb } from "@/components/ui/Breadcrumb";
 import { cn } from "@/lib/utils";
@@ -13,6 +13,7 @@ const tabs = [
   { id: "users", label: "Users", href: "/settings/users", icon: Users },
   { id: "agents", label: "Agents", href: "/settings/agents", icon: Server },
   { id: "security", label: "Security", href: "/settings/security", icon: Shield },
+  { id: "mobile", label: "Mobile App", href: "/settings/mobile", icon: Smartphone },
   { id: "pages", label: "Default Pages", href: "/settings/pages", icon: FileText },
   { id: "health", label: "System Health", href: "/settings/health", icon: Activity },
 ];
