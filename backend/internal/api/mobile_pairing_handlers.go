@@ -59,12 +59,15 @@ type mobileDevice struct {
 	LastUsedAt *time.Time `json:"last_used_at"`
 }
 
-// normalizeInstanceURL accepts an absolute http(s) URL and returns it without
+// normalizeInstanceURL accepts an absolute https URL (the app refuses cleartext) and returns it without
 // credentials, query, fragment or trailing slash.
 func normalizeInstanceURL(raw string) (string, error) {
 	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return "", errors.New("instance_url must be an absolute http(s) URL")
+	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return "", errors.New("instance_url must be an absolute https URL")
+	}
+	if u.Scheme != "https" {
+		return "", errors.New("the mobile app only connects over HTTPS. Use this instance's https:// address")
 	}
 	u.User = nil
 	u.RawQuery = ""

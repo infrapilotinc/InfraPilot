@@ -16,6 +16,14 @@ function isLocalHost(raw: string): boolean {
   }
 }
 
+function isHTTPS(raw: string): boolean {
+  try {
+    return new URL(raw).protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
 function useSecondsLeft(expiresAt: string | undefined): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -110,10 +118,16 @@ function PairingCard() {
               className="w-full max-w-lg rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-800 px-3 py-2 text-sm text-gray-900 dark:text-white"
               placeholder="https://infrapilot.example.com"
             />
+            {instanceURL && !isLocalHost(instanceURL) && !isHTTPS(instanceURL) && (
+              <p className="mt-2 flex items-center gap-2 text-sm text-yellow-600 dark:text-yellow-400">
+                <AlertTriangle className="h-4 w-4 shrink-0" />
+                The app only connects over HTTPS. Serve this instance over HTTPS and enter its https:// address.
+              </p>
+            )}
             {isLocalHost(instanceURL) && (
               <p className="mt-2 flex items-center gap-2 text-sm text-yellow-600 dark:text-yellow-400">
                 <AlertTriangle className="h-4 w-4 shrink-0" />
-                A phone can&apos;t reach localhost. Use this server&apos;s LAN IP or public domain.
+                A phone can&apos;t reach localhost. Use this instance&apos;s public https:// address.
               </p>
             )}
           </div>
@@ -160,7 +174,7 @@ function PairingCard() {
           ) : (
             <button
               onClick={() => create.mutate()}
-              disabled={create.isPending || !instanceURL}
+              disabled={create.isPending || !isHTTPS(instanceURL)}
               className="inline-flex items-center gap-2 rounded-lg bg-primary-600 px-4 py-2 text-sm font-medium text-white hover:bg-primary-700 disabled:opacity-50"
             >
               {create.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : expired ? <RefreshCw className="h-4 w-4" /> : <QrCode className="h-4 w-4" />}

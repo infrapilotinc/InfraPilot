@@ -10,7 +10,7 @@ func TestNormalizeInstanceURL(t *testing.T) {
 	cases := map[string]string{
 		"https://ops.example.com":               "https://ops.example.com",
 		" https://ops.example.com/ ":            "https://ops.example.com",
-		"http://10.0.0.5:8080/":                 "http://10.0.0.5:8080",
+		"https://10.0.0.5:8443/":                "https://10.0.0.5:8443",
 		"https://u:p@ops.example.com/ip/?x=1#y": "https://ops.example.com/ip",
 	}
 	for in, want := range cases {
@@ -19,7 +19,7 @@ func TestNormalizeInstanceURL(t *testing.T) {
 			t.Errorf("normalizeInstanceURL(%q) = %q, %v; want %q", in, got, err, want)
 		}
 	}
-	for _, bad := range []string{"", "ops.example.com", "ftp://ops.example.com", "javascript:alert(1)", "https://"} {
+	for _, bad := range []string{"", "ops.example.com", "ftp://ops.example.com", "javascript:alert(1)", "https://", "http://10.0.0.5:8080", "http://ops.example.com"} {
 		if _, err := normalizeInstanceURL(bad); err == nil {
 			t.Errorf("normalizeInstanceURL(%q) accepted a bad URL", bad)
 		}
