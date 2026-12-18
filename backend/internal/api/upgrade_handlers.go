@@ -45,7 +45,7 @@ type eePullToken struct {
 	Token    string `json:"token"`
 	Registry string `json:"registry"`
 	Username string `json:"username"`
-	Image    string `json:"image"`   // repository WITHOUT tag, e.g. ghcr.io/infrapilothq/infrapilot-ee
+	Image    string `json:"image"`   // repository WITHOUT tag, e.g. ghcr.io/infrapilotinc/infrapilot-ee
 	Version  string `json:"version"` // tag, e.g. v2.9.80
 	Tier     string `json:"tier"`
 	Error    string `json:"error"`

@@ -18,7 +18,7 @@ agent. `deployments/` holds the per-service Dockerfiles and compose files.
 ## Container images
 
 Built and pushed by [`scripts/build-and-publish.sh`](../scripts/build-and-publish.sh)
-to GHCR (and optionally Docker Hub). Prefix: `ghcr.io/infrapilothq/infrapilot-ce`.
+to GHCR (and optionally Docker Hub). Prefix: `ghcr.io/infrapilotinc/infrapilot-ce`.
 
 | Image | Dockerfile |
 |-------|-----------|

@@ -24,7 +24,7 @@ All images are built and pushed by
 | Env var | Default | Notes |
 |---------|---------|-------|
 | `DH_REGISTRY` | `infrapilothq/infrapilot-ce` | Docker Hub prefix |
-| `GHCR_REGISTRY` | `ghcr.io/infrapilothq/infrapilot-ce` | GHCR prefix |
+| `GHCR_REGISTRY` | `ghcr.io/infrapilotinc/infrapilot-ce` | GHCR prefix |
 | `PUSH_DOCKERHUB` | `true` | Set to `false` to push to **GHCR only** (used by CI) |
 
 CI authenticates to GHCR with the built-in `GITHUB_TOKEN` and has no Docker Hub
