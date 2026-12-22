@@ -48,6 +48,35 @@ func TestAutoCertCandidates(t *testing.T) {
 	}
 }
 
+func TestUncoveredDomains(t *testing.T) {
+	cases := []struct {
+		sans   []string
+		domain string
+		www    bool
+		want   []string
+	}{
+		{[]string{"example.com"}, "example.com", false, nil},
+		{[]string{"example.com"}, "example.com", true, []string{"www.example.com"}},
+		{[]string{"*.example.com", "example.com"}, "example.com", true, nil},
+		{[]string{"example.com"}, "*.example.com", true, []string{"*.example.com"}},
+		{[]string{"*.example.com", "example.com"}, "*.example.com", false, nil},
+	}
+	for _, c := range cases {
+		if got := uncoveredDomains(c.sans, c.domain, c.www); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("uncoveredDomains(%v, %q, %v) = %v, want %v", c.sans, c.domain, c.www, got, c.want)
+		}
+	}
+}
+
+func TestCurrentCertName(t *testing.T) {
+	if got := currentCertName("Wildcard: example.com", false); got != "example.com" {
+		t.Errorf("overwritten wildcard name = %q", got)
+	}
+	if got := currentCertName("Wildcard: example.com", true); got != "Wildcard: example.com" {
+		t.Errorf("wildcard name = %q", got)
+	}
+}
+
 func TestInternalServiceRequest(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 

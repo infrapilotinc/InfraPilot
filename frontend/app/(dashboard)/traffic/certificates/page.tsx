@@ -313,7 +313,7 @@ export default function CertificatesPage() {
                   autoFocus
                   required
                 />
-                <p className="mt-1 text-xs text-gray-400">Use *.domain.com for a wildcard certificate (requires DNS-01 challenge)</p>
+                <p className="mt-1 text-xs text-gray-400">Use *.domain.com for a wildcard certificate (you will add two DNS records)</p>
               </div>
               <div className="flex justify-end gap-3 pt-1">
                 <button type="button" onClick={() => { setShowDomainModal(false); setDomainInput(""); }} className="px-4 py-2 text-sm text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white transition-colors">
@@ -357,11 +357,10 @@ export default function CertificatesPage() {
       {/* SSL Wizard */}
       {showWizard && wizardDomain && (
         <SSLWizard
-          domain={wizardDomain.startsWith("*.") ? wizardDomain.slice(2) : wizardDomain}
+          domain={wizardDomain}
           open={showWizard}
           onOpenChange={setShowWizard}
           onSuccess={() => {
-            setShowWizard(false);
             queryClient.invalidateQueries({ queryKey: ["ssl-certificates"] });
           }}
         />

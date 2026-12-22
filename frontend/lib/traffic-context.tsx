@@ -58,8 +58,9 @@ export function useTraffic() {
 }
 
 // Helper functions
-export function getSSLStatus(proxy: { ssl_enabled: boolean; ssl_expires_at: string | null }): "healthy" | "warning" | "critical" {
+export function getSSLStatus(proxy: { ssl_enabled: boolean; ssl_expires_at: string | null; ssl_uncovered_domains?: string[] }): "healthy" | "warning" | "critical" {
   if (!proxy.ssl_enabled) return "warning";
+  if (proxy.ssl_uncovered_domains?.length) return "critical";
   if (proxy.ssl_expires_at) {
     const daysUntilExpiry = Math.ceil((new Date(proxy.ssl_expires_at).getTime() - Date.now()) / (1000 * 60 * 60 * 24));
     if (daysUntilExpiry < 7) return "critical";

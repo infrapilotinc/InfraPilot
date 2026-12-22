@@ -18,7 +18,7 @@ GitHub Actions workflows live in [`.github/workflows/`](../.github/workflows).
 3. [`scripts/build-and-publish.sh`](../scripts/build-and-publish.sh) runs with
    `PUSH_DOCKERHUB=false`, so it pushes to **GHCR only**.
 
-The resulting `ghcr.io/infrapilothq/infrapilot-ce-*` packages are **public**.
+The resulting `ghcr.io/infrapilotinc/infrapilot-ce-*` packages are **public**.
 Package visibility is configured once in the GHCR package settings — the
 workflow does not change it.
 

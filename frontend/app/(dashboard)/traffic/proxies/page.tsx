@@ -301,6 +301,11 @@ export default function ProxiesPage() {
             <Badge color="purple" size="sm">Redirect</Badge>
           )}
           <StatusIndicator status={getSSLStatus(row)} showLabel={false} size="sm" />
+          {!!row.ssl_uncovered_domains?.length && (
+            <span title={`The certificate does not cover ${row.ssl_uncovered_domains.join(", ")}`}>
+              <Badge color="red" size="sm">Wrong certificate</Badge>
+            </span>
+          )}
         </div>
       ),
     },

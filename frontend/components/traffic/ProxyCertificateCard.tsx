@@ -1,7 +1,6 @@
 "use client";
 
 import { useState } from "react";
-import Link from "next/link";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, Check, Loader2, RefreshCw, ShieldCheck, Wand2 } from "lucide-react";
 import { api, ProxyCertificateOption } from "@/lib/api";
@@ -50,7 +49,15 @@ function CertSummary({ cert }: { cert: ProxyCertificateOption }) {
 
 // Shows which certificate a proxy serves and lets the user switch to another
 // existing one (or back to automatic Let's Encrypt matching).
-export function ProxyCertificateCard({ agentId, proxyId }: { agentId: string; proxyId: string }) {
+export function ProxyCertificateCard({
+  agentId,
+  proxyId,
+  onIssue,
+}: {
+  agentId: string;
+  proxyId: string;
+  onIssue: () => void;
+}) {
   const queryClient = useQueryClient();
   const [picking, setPicking] = useState(false);
   const [selected, setSelected] = useState<string>(AUTO);
@@ -85,7 +92,8 @@ export function ProxyCertificateCard({ agentId, proxyId }: { agentId: string; pr
   const others = data.available.filter((c) => !c.covers_domain);
 
   const openPicker = () => {
-    setSelected(data.mode === "pinned" && data.current ? data.current.cert_path : AUTO);
+    const current = data.mode === "pinned" && data.current?.covers_domain ? data.current.cert_path : AUTO;
+    setSelected(current);
     setPicking(true);
   };
 
@@ -118,6 +126,11 @@ export function ProxyCertificateCard({ agentId, proxyId }: { agentId: string; pr
               <AlertTriangle className="h-3.5 w-3.5 mt-0.5 shrink-0" />
               <span>{data.error}</span>
             </div>
+          )}
+          {data.error && covering.length === 0 && (
+            <Button variant="primary" size="sm" icon={ShieldCheck} onClick={onIssue}>
+              Get a certificate for {data.domain}
+            </Button>
           )}
         </div>
       )}
@@ -200,9 +213,9 @@ export function ProxyCertificateCard({ agentId, proxyId }: { agentId: string; pr
           )}
 
           <div className="flex items-center justify-between pt-1">
-            <Link href="/traffic/certificates" className="text-xs text-primary-600 hover:underline">
+            <button onClick={onIssue} className="text-xs text-primary-600 hover:underline">
               Upload or issue a certificate
-            </Link>
+            </button>
             <div className="flex gap-2">
               <Button variant="secondary" size="sm" onClick={() => setPicking(false)}>
                 Cancel
@@ -211,7 +224,7 @@ export function ProxyCertificateCard({ agentId, proxyId }: { agentId: string; pr
                 variant="primary"
                 size="sm"
                 icon={setCert.isPending ? Loader2 : Check}
-                disabled={setCert.isPending}
+                disabled={setCert.isPending || covering.length === 0}
                 onClick={() => setCert.mutate(selected)}
               >
                 Apply

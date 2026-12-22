@@ -31,6 +31,8 @@ type ProxyHost struct {
 	SSLCertPath      *string    `json:"ssl_cert_path,omitempty"`
 	SSLKeyPath       *string    `json:"ssl_key_path,omitempty"`
 	SSLExpiresAt     *time.Time `json:"ssl_expires_at,omitempty"`
+	// SSLUncoveredDomains lists names this proxy serves that its certificate isn't valid for.
+	SSLUncoveredDomains []string `json:"ssl_uncovered_domains,omitempty"`
 	ForceSSL         bool       `json:"force_ssl"`
 	HTTP2Enabled     bool       `json:"http2_enabled"`
 	IncludeWWW       bool       `json:"include_www"`
@@ -166,6 +168,7 @@ func (h *Handler) listProxyHosts(c *gin.Context) {
 		); err != nil {
 			continue
 		}
+		p.loadCertificateStatus()
 		proxies = append(proxies, p)
 	}
 
@@ -418,6 +421,7 @@ func (h *Handler) getProxyHost(c *gin.Context) {
 		return
 	}
 
+	proxy.loadCertificateStatus()
 	c.JSON(http.StatusOK, proxy)
 }
 

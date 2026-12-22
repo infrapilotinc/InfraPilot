@@ -66,7 +66,7 @@ fi
 # Registries — images are pushed to both Docker Hub and GHCR.
 # Override with env vars for private registries.
 DH_PREFIX="${DH_REGISTRY:-infrapilothq/infrapilot-ce}"
-GHCR_PREFIX="${GHCR_REGISTRY:-ghcr.io/infrapilothq/infrapilot-ce}"
+GHCR_PREFIX="${GHCR_REGISTRY:-ghcr.io/infrapilotinc/infrapilot-ce}"
 
 # Set PUSH_DOCKERHUB=false to push to GHCR only (used by CI, which authenticates
 # to GHCR via GITHUB_TOKEN and has no Docker Hub credentials). Defaults to true

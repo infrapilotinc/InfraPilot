@@ -99,132 +99,38 @@ type AccountData struct {
 
 // RequestCertificate requests a new SSL certificate for the domain
 func (m *CertManager) RequestCertificate(domain string) error {
-	m.logger.Info("Requesting SSL certificate",
-		zap.String("domain", domain),
-		zap.Bool("staging", m.Staging),
-	)
-
-	// Get or create user
-	user, err := m.getOrCreateUser()
-	if err != nil {
-		return fmt.Errorf("failed to get user: %w", err)
-	}
-
-	// Create lego config
-	config := lego.NewConfig(user)
-	if m.Staging {
-		config.CADirURL = lego.LEDirectoryStaging
-	} else {
-		config.CADirURL = lego.LEDirectoryProduction
-	}
-	config.Certificate.KeyType = certcrypto.RSA2048
-
-	// Create client
-	client, err := lego.NewClient(config)
-	if err != nil {
-		return fmt.Errorf("failed to create ACME client: %w", err)
-	}
-
-	// Use HTTP-01 challenge with webroot
-	// Nginx will serve the challenge files from the webroot directory
-	if m.WebRoot != "" {
-		// Ensure webroot directory exists
-		if err := os.MkdirAll(m.WebRoot, 0755); err != nil {
-			return fmt.Errorf("failed to create webroot directory: %w", err)
-		}
-
-		provider, err := webroot.NewHTTPProvider(m.WebRoot)
-		if err != nil {
-			return fmt.Errorf("failed to create webroot provider: %w", err)
-		}
-		err = client.Challenge.SetHTTP01Provider(provider)
-		if err != nil {
-			return fmt.Errorf("failed to set HTTP-01 provider: %w", err)
-		}
-	} else {
-		// Fallback to standalone server (for backwards compatibility)
-		err = client.Challenge.SetHTTP01Provider(http01.NewProviderServer("", "80"))
-		if err != nil {
-			return fmt.Errorf("failed to set HTTP-01 provider: %w", err)
-		}
-	}
-
-	// Register if needed
-	if user.Registration == nil {
-		reg, err := client.Registration.Register(registration.RegisterOptions{
-			TermsOfServiceAgreed: true,
-		})
-		if err != nil {
-			return fmt.Errorf("failed to register: %w", err)
-		}
-		user.Registration = reg
-
-		// Save account
-		if err := m.saveAccount(user); err != nil {
-			m.logger.Warn("Failed to save account", zap.Error(err))
-		}
-	}
-
-	// Request certificate
-	request := certificate.ObtainRequest{
-		Domains: []string{domain},
-		Bundle:  true,
-	}
-
-	certificates, err := client.Certificate.Obtain(request)
-	if err != nil {
-		return fmt.Errorf("failed to obtain certificate: %w", err)
-	}
-
-	// Save certificates
-	if err := m.saveCertificate(domain, certificates); err != nil {
-		return fmt.Errorf("failed to save certificate: %w", err)
-	}
-
-	m.logger.Info("SSL certificate obtained successfully",
-		zap.String("domain", domain),
-	)
-
-	return nil
+	return m.obtainHTTP01([]string{domain}, m.Staging)
 }
 
 // RequestCertificateMulti requests a new SSL certificate for multiple domains (SAN certificate)
 // The first domain in the list is the primary domain and determines the certificate filename
 func (m *CertManager) RequestCertificateMulti(domains []string) error {
+	return m.obtainHTTP01(domains, m.Staging)
+}
+
+// obtainHTTP01 issues a certificate for domains via HTTP-01 against the
+// production or staging CA. staging is passed explicitly rather than read from
+// m.Staging, because m.Staging is overwritten by every incoming SSL command and
+// the background renewal loop must not inherit whatever the last request used.
+func (m *CertManager) obtainHTTP01(domains []string, staging bool) error {
 	if len(domains) == 0 {
 		return fmt.Errorf("at least one domain is required")
 	}
-
 	primaryDomain := domains[0]
 
-	m.logger.Info("Requesting SSL certificate for multiple domains",
+	m.logger.Info("Requesting SSL certificate",
 		zap.Strings("domains", domains),
 		zap.String("primary", primaryDomain),
-		zap.Bool("staging", m.Staging),
+		zap.Bool("staging", staging),
 	)
 
-	// Get or create user
-	user, err := m.getOrCreateUser()
+	client, err := m.newACMEClient(staging)
 	if err != nil {
-		return fmt.Errorf("failed to get user: %w", err)
-	}
-
-	// Create lego config
-	config := lego.NewConfig(user)
-	if m.Staging {
-		config.CADirURL = lego.LEDirectoryStaging
-	} else {
-		config.CADirURL = lego.LEDirectoryProduction
-	}
-	config.Certificate.KeyType = certcrypto.RSA2048
-
-	// Create client
-	client, err := lego.NewClient(config)
-	if err != nil {
-		return fmt.Errorf("failed to create ACME client: %w", err)
+		return err
 	}
 
 	// Use HTTP-01 challenge with webroot
+	// Nginx will serve the challenge files from the webroot directory
 	if m.WebRoot != "" {
 		if err := os.MkdirAll(m.WebRoot, 0755); err != nil {
 			return fmt.Errorf("failed to create webroot directory: %w", err)
@@ -234,39 +140,20 @@ func (m *CertManager) RequestCertificateMulti(domains []string) error {
 		if err != nil {
 			return fmt.Errorf("failed to create webroot provider: %w", err)
 		}
-		err = client.Challenge.SetHTTP01Provider(provider)
-		if err != nil {
+		if err := client.Challenge.SetHTTP01Provider(provider); err != nil {
 			return fmt.Errorf("failed to set HTTP-01 provider: %w", err)
 		}
 	} else {
-		err = client.Challenge.SetHTTP01Provider(http01.NewProviderServer("", "80"))
-		if err != nil {
+		// Fallback to standalone server (for backwards compatibility)
+		if err := client.Challenge.SetHTTP01Provider(http01.NewProviderServer("", "80")); err != nil {
 			return fmt.Errorf("failed to set HTTP-01 provider: %w", err)
 		}
 	}
 
-	// Register if needed
-	if user.Registration == nil {
-		reg, err := client.Registration.Register(registration.RegisterOptions{
-			TermsOfServiceAgreed: true,
-		})
-		if err != nil {
-			return fmt.Errorf("failed to register: %w", err)
-		}
-		user.Registration = reg
-
-		if err := m.saveAccount(user); err != nil {
-			m.logger.Warn("Failed to save account", zap.Error(err))
-		}
-	}
-
-	// Request certificate for all domains
-	request := certificate.ObtainRequest{
+	certificates, err := client.Certificate.Obtain(certificate.ObtainRequest{
 		Domains: domains,
 		Bundle:  true,
-	}
-
-	certificates, err := client.Certificate.Obtain(request)
+	})
 	if err != nil {
 		return fmt.Errorf("failed to obtain certificate: %w", err)
 	}
@@ -276,26 +163,131 @@ func (m *CertManager) RequestCertificateMulti(domains []string) error {
 		return fmt.Errorf("failed to save certificate: %w", err)
 	}
 
-	m.logger.Info("SSL certificate obtained successfully for multiple domains",
+	m.logger.Info("SSL certificate obtained successfully",
 		zap.Strings("domains", domains),
 		zap.String("primary", primaryDomain),
+		zap.Bool("staging", staging),
 	)
 
 	return nil
 }
 
-// RenewCertificate renews an existing certificate
+// caDirURL returns the ACME directory for the chosen environment.
+func caDirURL(staging bool) string {
+	if staging {
+		return lego.LEDirectoryStaging
+	}
+	return lego.LEDirectoryProduction
+}
+
+// newACMEClient builds a lego client for the chosen CA, using (and if needed
+// registering) the ACME account that belongs to that CA.
+func (m *CertManager) newACMEClient(staging bool) (*lego.Client, error) {
+	user, err := m.getOrCreateUser(staging)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get user: %w", err)
+	}
+
+	config := lego.NewConfig(user)
+	config.CADirURL = caDirURL(staging)
+	config.Certificate.KeyType = certcrypto.RSA2048
+
+	client, err := lego.NewClient(config)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create ACME client: %w", err)
+	}
+
+	if user.Registration == nil {
+		reg, err := client.Registration.Register(registration.RegisterOptions{
+			TermsOfServiceAgreed: true,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("failed to register: %w", err)
+		}
+		user.Registration = reg
+
+		if err := m.saveAccount(user, staging); err != nil {
+			m.logger.Warn("Failed to save account", zap.Error(err))
+		}
+	}
+
+	return client, nil
+}
+
+// RenewCertificate renews an existing certificate. Everything that matters is
+// taken from the certificate on disk, not from the manager's current settings:
+// the CA it came from (a production cert renews against production even if the
+// last request was a staging one) and every name it covers (so a renewal keeps
+// www.<domain> and any other SANs instead of shrinking to the folder name).
 func (m *CertManager) RenewCertificate(domain string) error {
 	m.logger.Info("Renewing SSL certificate", zap.String("domain", domain))
 
-	// Check if certificate exists
-	certPath := m.getCertPath(domain)
-	if _, err := os.Stat(filepath.Join(certPath, "fullchain.pem")); os.IsNotExist(err) {
-		return fmt.Errorf("certificate does not exist for domain: %s", domain)
+	cert, err := m.readCertificate(domain)
+	if err != nil {
+		return err
 	}
 
-	// For renewal, we just request a new certificate
-	return m.RequestCertificate(domain)
+	primary := domain
+	if strings.HasPrefix(domain, "_wildcard.") {
+		primary = "*." + strings.TrimPrefix(domain, "_wildcard.")
+	}
+	domains := renewalDomains(primary, cert)
+
+	for _, d := range domains {
+		if strings.HasPrefix(d, "*.") {
+			return fmt.Errorf("certificate for %s covers wildcard %s, which needs a DNS-01 challenge and cannot be renewed automatically; renew it from the SSL page", domain, d)
+		}
+	}
+
+	return m.obtainHTTP01(domains, isStagingCert(cert))
+}
+
+// readCertificate parses the leaf certificate stored for a domain folder.
+func (m *CertManager) readCertificate(domain string) (*x509.Certificate, error) {
+	certPath := filepath.Join(m.getCertPath(domain), "fullchain.pem")
+	certPEM, err := os.ReadFile(certPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, fmt.Errorf("certificate does not exist for domain: %s", domain)
+		}
+		return nil, fmt.Errorf("failed to read certificate: %w", err)
+	}
+
+	block, _ := pem.Decode(certPEM)
+	if block == nil {
+		return nil, fmt.Errorf("failed to decode certificate PEM")
+	}
+
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return nil, fmt.Errorf("failed to parse certificate: %w", err)
+	}
+	return cert, nil
+}
+
+// renewalDomains lists the names to request on renewal: the primary name first
+// (it decides where the cert is saved), then every other SAN on the old cert.
+func renewalDomains(primary string, cert *x509.Certificate) []string {
+	domains := []string{primary}
+	seen := map[string]bool{primary: true}
+	for _, name := range cert.DNSNames {
+		name = strings.ToLower(name)
+		if !seen[name] {
+			seen[name] = true
+			domains = append(domains, name)
+		}
+	}
+	return domains
+}
+
+// isStagingCert reports whether a certificate was issued by Let's Encrypt staging.
+func isStagingCert(cert *x509.Certificate) bool {
+	for _, org := range cert.Issuer.Organization {
+		if strings.HasPrefix(org, "(STAGING)") {
+			return true
+		}
+	}
+	return false
 }
 
 // GetCertificateExpiry returns the expiry date of a certificate
@@ -384,15 +376,30 @@ func (m *CertManager) saveCertificate(domain string, cert *certificate.Resource)
 	return nil
 }
 
-// getOrCreateUser gets or creates the ACME user
-func (m *CertManager) getOrCreateUser() (*User, error) {
+// accountFilePath returns where the ACME account for a CA is stored. Accounts
+// are per CA: a production account URL presented to staging (or the reverse)
+// is rejected with "KeyID header contained an invalid account URL". Production
+// keeps the original account.json so existing installs keep their account.
+func (m *CertManager) accountFilePath(staging bool) string {
+	if staging {
+		return filepath.Join(filepath.Dir(m.accountFile), "account-staging.json")
+	}
+	return m.accountFile
+}
+
+// getOrCreateUser gets or creates the ACME user for the chosen CA
+func (m *CertManager) getOrCreateUser(staging bool) (*User, error) {
 	// Try to load existing account
-	user, err := m.loadAccount()
+	user, err := m.loadAccount(staging)
 	if err == nil {
 		return user, nil
 	}
 
-	m.logger.Info("Creating new ACME account", zap.String("email", m.Email))
+	m.logger.Info("Creating new ACME account",
+		zap.String("email", m.Email),
+		zap.Bool("staging", staging),
+		zap.String("reason", err.Error()),
+	)
 
 	// Generate new private key
 	privateKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -406,9 +413,10 @@ func (m *CertManager) getOrCreateUser() (*User, error) {
 	}, nil
 }
 
-// loadAccount loads the ACME account from disk
-func (m *CertManager) loadAccount() (*User, error) {
-	data, err := os.ReadFile(m.accountFile)
+// loadAccount loads the ACME account for the chosen CA from disk. An account
+// registered with the other CA is treated as missing, so a fresh one is made.
+func (m *CertManager) loadAccount(staging bool) (*User, error) {
+	data, err := os.ReadFile(m.accountFilePath(staging))
 	if err != nil {
 		return nil, err
 	}
@@ -416,6 +424,11 @@ func (m *CertManager) loadAccount() (*User, error) {
 	var account AccountData
 	if err := json.Unmarshal(data, &account); err != nil {
 		return nil, err
+	}
+
+	if account.Registration != nil && account.Registration.URI != "" &&
+		isStagingAccountURI(account.Registration.URI) != staging {
+		return nil, fmt.Errorf("stored account %s belongs to the other Let's Encrypt environment", account.Registration.URI)
 	}
 
 	// Parse private key
@@ -436,8 +449,15 @@ func (m *CertManager) loadAccount() (*User, error) {
 	}, nil
 }
 
-// saveAccount saves the ACME account to disk
-func (m *CertManager) saveAccount(user *User) error {
+// isStagingAccountURI reports whether an ACME account URL is on Let's Encrypt staging.
+func isStagingAccountURI(uri string) bool {
+	return strings.Contains(uri, "acme-staging")
+}
+
+// saveAccount saves the ACME account for the chosen CA to disk
+func (m *CertManager) saveAccount(user *User, staging bool) error {
+	accountFile := m.accountFilePath(staging)
+
 	// Encode private key
 	keyBytes, err := x509.MarshalECPrivateKey(user.key.(*ecdsa.PrivateKey))
 	if err != nil {
@@ -461,15 +481,15 @@ func (m *CertManager) saveAccount(user *User) error {
 	}
 
 	// Ensure directory exists
-	if err := os.MkdirAll(filepath.Dir(m.accountFile), 0700); err != nil {
+	if err := os.MkdirAll(filepath.Dir(accountFile), 0700); err != nil {
 		return fmt.Errorf("failed to create account directory: %w", err)
 	}
 
-	if err := os.WriteFile(m.accountFile, data, 0600); err != nil {
+	if err := os.WriteFile(accountFile, data, 0600); err != nil {
 		return fmt.Errorf("failed to write account file: %w", err)
 	}
 
-	m.logger.Info("Saved ACME account", zap.String("email", user.Email))
+	m.logger.Info("Saved ACME account", zap.String("email", user.Email), zap.Bool("staging", staging))
 	return nil
 }
 
@@ -518,15 +538,7 @@ func (m *CertManager) GetCertificateInfo(domain string) (*CertificateInfo, error
 	info.DaysLeft = int(time.Until(cert.NotAfter).Hours() / 24)
 	info.Issuer = cert.Issuer.CommonName
 
-	// Check if it's a staging certificate
-	if cert.Issuer.Organization != nil && len(cert.Issuer.Organization) > 0 {
-		for _, org := range cert.Issuer.Organization {
-			if org == "(STAGING) Let's Encrypt" {
-				info.IsStaging = true
-				break
-			}
-		}
-	}
+	info.IsStaging = isStagingCert(cert)
 
 	return info, nil
 }
@@ -736,40 +748,9 @@ func (m *CertManager) StartDNSChallenge(domain string) (*DNSChallenge, error) {
 	}
 	m.dnsChallengesMu.Unlock()
 
-	// Get or create user
-	user, err := m.getOrCreateUser()
+	client, err := m.newACMEClient(m.Staging)
 	if err != nil {
-		return nil, fmt.Errorf("failed to get user: %w", err)
-	}
-
-	// Create lego config
-	config := lego.NewConfig(user)
-	if m.Staging {
-		config.CADirURL = lego.LEDirectoryStaging
-	} else {
-		config.CADirURL = lego.LEDirectoryProduction
-	}
-	config.Certificate.KeyType = certcrypto.RSA2048
-
-	// Create client
-	client, err := lego.NewClient(config)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create ACME client: %w", err)
-	}
-
-	// Register if needed
-	if user.Registration == nil {
-		reg, err := client.Registration.Register(registration.RegisterOptions{
-			TermsOfServiceAgreed: true,
-		})
-		if err != nil {
-			return nil, fmt.Errorf("failed to register: %w", err)
-		}
-		user.Registration = reg
-
-		if err := m.saveAccount(user); err != nil {
-			m.logger.Warn("Failed to save account", zap.Error(err))
-		}
+		return nil, err
 	}
 
 	// For wildcard certificates, include both the wildcard and base domain

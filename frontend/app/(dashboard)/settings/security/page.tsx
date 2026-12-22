@@ -205,7 +205,7 @@ function MFASection() {
                 </p>
                 <div className="inline-block p-4 bg-white rounded-lg">
                   <img
-                    src={`https://api.qrserver.com/v1/create-qr-code/?size=200x200&data=${encodeURIComponent(setupData.otpauth)}`}
+                    src={setupData.qr_code}
                     alt="QR Code"
                     className="w-48 h-48"
                   />

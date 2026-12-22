@@ -534,7 +534,7 @@ export function ProxyPanel() {
                   status={getSSLStatus(proxy)}
                   label={proxy.ssl_enabled
                     ? proxy.ssl_expires_at
-                      ? `Expires ${formatRelativeTime(proxy.ssl_expires_at)}`
+                      ? `Expires ${new Date(proxy.ssl_expires_at).toLocaleDateString()}`
                       : "SSL Enabled"
                     : proxy.status === "ssl_pending"
                     ? "SSL Certificate Pending"
@@ -551,7 +551,11 @@ export function ProxyPanel() {
                   </Button>
                 )}
                 {selectedAgent && proxy.status !== "ssl_pending" && (
-                  <ProxyCertificateCard agentId={selectedAgent} proxyId={proxy.id} />
+                  <ProxyCertificateCard
+                    agentId={selectedAgent}
+                    proxyId={proxy.id}
+                    onIssue={() => setShowSSLWizard(true)}
+                  />
                 )}
               </div>
             </Section>
@@ -1133,6 +1137,7 @@ export function ProxyPanel() {
           includeWWW={proxy.include_www}
           onSuccess={() => {
             invalidateProxies();
+            queryClient.invalidateQueries({ queryKey: ["proxy-certificate", selectedAgent, proxy.id] });
           }}
         />
       )}

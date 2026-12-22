@@ -164,6 +164,8 @@ export interface ProxyHost {
   redirect_code?: number;
   ssl_enabled: boolean;
   ssl_expires_at: string | null;
+  /** Names this proxy serves that its certificate isn't valid for */
+  ssl_uncovered_domains?: string[];
   force_ssl: boolean;
   http2_enabled: boolean;
   include_www: boolean;
@@ -373,6 +375,7 @@ export interface RateLimit {
 export interface MFASetupResponse {
   secret: string;
   otpauth: string;
+  qr_code: string; // data:image/png;base64,... rendered by the backend
 }
 
 export interface MFAConfirmResponse {
@@ -3587,6 +3590,27 @@ export interface APIKey {
   expires_at?: string;
 }
 
+export interface MobilePairing {
+  pairing_uri: string;
+  qr_code: string; // data:image/png;base64,...
+  instance_url: string;
+  expires_at: string;
+}
+
+export interface MobileDevice {
+  id: string; // API key id; revoke with deleteAPIKey
+  name: string;
+  created_at: string;
+  last_used_at: string | null;
+}
+
+/** Origin the mobile app should call, derived from where this dashboard reaches the API. */
+export function defaultInstanceURL(): string {
+  if (typeof window === "undefined") return "";
+  const apiURL = new URL(API_BASE, window.location.href);
+  return (apiURL.origin + apiURL.pathname.replace(/\/api\/v1\/?$/, "")).replace(/\/$/, "");
+}
+
 export interface APIKeyWithSecret extends APIKey {
   key: string; // Only returned on creation
 }
@@ -6241,4 +6265,13 @@ export const api = {
 
   deleteAPIKey: (id: string) =>
     fetchAPI<{ message: string }>(`/api-keys/${id}`, { method: "DELETE" }),
+
+  // Mobile app pairing
+  createMobilePairing: (instanceURL: string) =>
+    fetchAPI<MobilePairing>(`/mobile/pairing`, {
+      method: "POST",
+      body: JSON.stringify({ instance_url: instanceURL }),
+    }),
+
+  listMobileDevices: () => fetchAPI<MobileDevice[]>(`/mobile/devices`),
 };

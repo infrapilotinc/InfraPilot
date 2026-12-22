@@ -95,6 +95,52 @@ func resolveAutoCert(domain string) (certPath, keyPath string, found bool) {
 	return cp, kp, false
 }
 
+// uncoveredDomains returns the names a proxy serves that a certificate with the
+// given SANs is not valid for.
+func uncoveredDomains(sans []string, domain string, includeWWW bool) []string {
+	names := []string{domain}
+	if includeWWW && !strings.HasPrefix(domain, "*.") && !strings.HasPrefix(domain, "www.") {
+		names = append(names, "www."+domain)
+	}
+	var uncovered []string
+	for _, name := range names {
+		if !certCoversDomain(sans, name) {
+			uncovered = append(uncovered, name)
+		}
+	}
+	return uncovered
+}
+
+// loadCertificateStatus fills the expiry and coverage from the certificate file the
+// proxy uses. Renewals happen on the agent without touching the database, so the
+// file is the only accurate source. An unreadable file leaves the fields unchanged.
+func (p *ProxyHost) loadCertificateStatus() {
+	if !p.SSLEnabled {
+		return
+	}
+	var certPath string
+	if p.SSLCertPath != nil && *p.SSLCertPath != "" {
+		certPath = *p.SSLCertPath
+	} else {
+		certPath, _, _ = resolveAutoCert(p.Domain)
+	}
+	info, err := parseCertificateFile(certPath)
+	if err != nil {
+		return
+	}
+	p.SSLExpiresAt = &info.ExpiresAt
+	p.SSLUncoveredDomains = uncoveredDomains(info.SANs, p.Domain, p.IncludeWWW)
+}
+
+// currentCertName drops a stored "Wildcard: " label once the file no longer holds a
+// wildcard certificate (older versions let an apex renewal overwrite it).
+func currentCertName(name string, isWildcard bool) string {
+	if isWildcard {
+		return name
+	}
+	return strings.TrimPrefix(name, "Wildcard: ")
+}
+
 // ProxyCertificateOption is a certificate that can be (or is) used by a proxy.
 type ProxyCertificateOption struct {
 	ID           *uuid.UUID `json:"id,omitempty"`
@@ -163,7 +209,7 @@ func (h *Handler) listCertificateOptions(c *gin.Context, orgID uuid.UUID, domain
 			}
 			certID := id
 			opt.ID = &certID
-			opt.Name = name
+			opt.Name = currentCertName(name, opt.IsWildcard)
 			options = append(options, *opt)
 			seen[certPath] = true
 		}
