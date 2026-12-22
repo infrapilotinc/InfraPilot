@@ -757,6 +757,16 @@ func (h *Handler) listSSLCertificates(c *gin.Context) {
 		}
 		cert.ExpiresAt = expiresAt
 
+		// The agent renews files without updating this table, so prefer the file.
+		if info, err := parseCertificateFile(cert.CertPath); err == nil {
+			cert.Issuer = info.Issuer
+			cert.Subject = info.Subject
+			cert.SAN = strings.Join(info.SANs, ", ")
+			cert.ExpiresAt = &info.ExpiresAt
+			cert.IsWildcard = info.IsWildcard
+			cert.Name = currentCertName(cert.Name, info.IsWildcard)
+		}
+
 		certs = append(certs, cert)
 	}
 

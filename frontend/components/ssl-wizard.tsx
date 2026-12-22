@@ -45,6 +45,15 @@ type ResourceType = "proxy" | "resource" | "system";
 
 type WizardStep = "check" | "source" | "wildcard" | "dns" | "email" | "request" | "dns_challenge" | "dns_verify" | "upload" | "complete";
 
+/** Best guess at the wildcard for a hostname; the user can edit it before issuing. */
+export function suggestWildcard(domain: string): string {
+  if (domain.startsWith("*.")) return domain;
+  const labels = domain.split(".");
+  // example.com, or example.co.uk style names: the domain itself is the base
+  const isBase = labels.length <= 2 || (labels.length === 3 && labels[1].length <= 3 && labels[2].length === 2);
+  return `*.${isBase ? domain : labels.slice(1).join(".")}`;
+}
+
 export function SSLWizard({
   domain,
   domains = [],
@@ -63,6 +72,8 @@ export function SSLWizard({
 
   // All domains for this certificate (primary + additional)
   const allDomains = [domain, ...domains.filter(d => d !== domain)];
+  const isWildcard = domain.startsWith("*.");
+  const [wildcardDomain, setWildcardDomain] = useState(() => suggestWildcard(domain));
   const [step, setStep] = useState<WizardStep>("check");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -95,6 +106,8 @@ export function SSLWizard({
     txt_name: string;
     txt_records?: { name: string; value: string }[];
   } | null>(null);
+  // Whether a new wildcard was applied to the proxy the wizard was opened from
+  const [applied, setApplied] = useState(false);
   const [txtVerified, setTxtVerified] = useState(false);
 
   // Custom certificate upload state
@@ -105,12 +118,12 @@ export function SSLWizard({
   // Reset state when dialog opens/closes
   useEffect(() => {
     if (open) {
-      setStep("check");
+      setWildcardDomain(suggestWildcard(domain));
       setCertInfo(null);
       setWildcardCerts([]);
       setAvailableCerts([]);
       setSelectedCertId("");
-      setSSLSource("letsencrypt");
+      setSSLSource(isWildcard ? "dns_challenge" : "letsencrypt");
       setDnsResult(null);
       setServerIP("");
       setSSLStatus(null);
@@ -121,11 +134,18 @@ export function SSLWizard({
       setError(null);
       setDNSChallenge(null);
       setTxtVerified(false);
+      setApplied(false);
       setUploadCertPEM("");
       setUploadKeyPEM("");
       setUploadValidationError(null);
-      // Start certificate check
-      checkCertificate();
+      if (isWildcard) {
+        // Nothing to look up for *.example.com: go straight to issuing it
+        setStep("email");
+        loadSSLSettings();
+      } else {
+        setStep("check");
+        checkCertificate();
+      }
     }
   }, [open, domain]);
 
@@ -219,9 +239,7 @@ export function SSLWizard({
 
       if (sslSource === "dns_challenge") {
         // For DNS challenge, start the challenge process
-        const parentDomain = domain.split('.').slice(-2).join('.');
-        const wildcardDomain = `*.${parentDomain}`;
-        await startDNSChallenge(wildcardDomain);
+        await startDNSChallenge();
       } else {
         setStep("request");
       }
@@ -263,7 +281,7 @@ export function SSLWizard({
     }
   };
 
-  const startDNSChallenge = async (wildcardDomain: string) => {
+  const startDNSChallenge = async () => {
     setLoading(true);
     setError(null);
     setRequestStatus("pending");
@@ -300,12 +318,19 @@ export function SSLWizard({
     setLoading(true);
     setError(null);
     try {
-      // Extract base domain for wildcard
-      const baseDomain = domain.startsWith("*.") ? domain.substring(2) : domain;
-      const response = await api.verifyDNSTXTRecord(baseDomain, dnsChallenge.txt_record);
-      setTxtVerified(response.verified);
-      if (!response.verified) {
-        setError(`TXT record not found. Found: ${response.found?.join(", ") || "none"}`);
+      const expected = dnsChallenge.txt_records?.length
+        ? dnsChallenge.txt_records.map((r) => r.value)
+        : [dnsChallenge.txt_record];
+      const results = await Promise.all(
+        expected.map((value) => api.verifyDNSTXTRecord(wildcardDomain.slice(2), value))
+      );
+      const missing = expected.filter((_, i) => !results[i].verified);
+      setTxtVerified(missing.length === 0);
+      if (missing.length > 0) {
+        setError(
+          `${missing.length} of ${expected.length} TXT records not visible yet: ${missing.join(", ")}. ` +
+            `Found: ${results[0].found?.join(", ") || "none"}`
+        );
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to verify TXT record");
@@ -314,7 +339,7 @@ export function SSLWizard({
     }
   };
 
-  const completeDNSChallenge = async (wildcardDomain: string) => {
+  const completeDNSChallenge = async () => {
     setLoading(true);
     setError(null);
     setRequestStatus("pending");
@@ -325,8 +350,20 @@ export function SSLWizard({
         staging,
       });
       if (response.success) {
+        setResultMessage(`Certificate issued for ${wildcardDomain} and ${wildcardDomain.slice(2)}`);
+        if (isRegularProxy && agentId && proxyId) {
+          try {
+            await api.setProxyCertificate(agentId, proxyId, {
+              cert_path: `/etc/letsencrypt/live/_wildcard.${wildcardDomain.slice(2)}/fullchain.pem`,
+            });
+            setApplied(true);
+          } catch (err) {
+            setError(
+              `The certificate was issued but could not be applied to ${domain}: ${err instanceof Error ? err.message : "unknown error"}`
+            );
+          }
+        }
         setRequestStatus("success");
-        setResultMessage(response.message || "Wildcard SSL certificate issued successfully");
         setStep("complete");
         onSuccess?.();
       } else {
@@ -460,6 +497,12 @@ export function SSLWizard({
 
   // Steps depend on SSL source selection
   const getSteps = (): { key: WizardStep; label: string; icon: typeof Shield }[] => {
+    if (isWildcard && sslSource === "dns_challenge") {
+      return [
+        { key: "email", label: "Email", icon: Mail },
+        { key: "dns_verify", label: "DNS TXT", icon: Globe },
+      ];
+    }
     if (sslSource === "wildcard") {
       return [
         { key: "check", label: "Check", icon: Shield },
@@ -474,8 +517,7 @@ export function SSLWizard({
         { key: "check", label: "Check", icon: Shield },
         { key: "source", label: "Source", icon: FileKey },
         { key: "email", label: "Email", icon: Mail },
-        { key: "dns_challenge", label: "DNS TXT", icon: Globe },
-        { key: "dns_verify", label: "Verify", icon: Check },
+        { key: "dns_verify", label: "DNS TXT", icon: Globe },
       ];
     }
     if (sslSource === "external") {
@@ -658,7 +700,7 @@ export function SSLWizard({
                   </div>
 
                   {/* Wildcard certificates */}
-                  {wildcardCerts.length > 0 && wildcardCerts.some((w) => w.exists && w.valid_for_domain) && (
+                  {wildcardCerts.some((w) => w.exists && w.is_wildcard && w.valid_for_domain) && (
                     <div className="p-4 bg-blue-50 dark:bg-blue-900/20 rounded-lg border border-blue-200 dark:border-blue-800">
                       <div className="flex items-start gap-3">
                         <Shield className="h-5 w-5 text-blue-500 flex-shrink-0 mt-0.5" />
@@ -683,11 +725,9 @@ export function SSLWizard({
                       <Button variant="ghost" onClick={checkCertificate} icon={RefreshCw}>
                         Recheck
                       </Button>
-                      {(!certInfo.exists || !certInfo.valid_for_domain || (certInfo.days_left && certInfo.days_left < 30)) && (
-                        <Button variant="primary" onClick={() => goToStep("source")} icon={ArrowRight}>
-                          Get Certificate
-                        </Button>
-                      )}
+                      <Button variant="primary" onClick={() => goToStep("source")} icon={ArrowRight}>
+                        {certInfo.exists && certInfo.valid_for_domain ? "Get New Certificate" : "Get Certificate"}
+                      </Button>
                     </div>
                   </div>
                 </div>
@@ -708,8 +748,8 @@ export function SSLWizard({
               </div>
 
               <div className="space-y-3">
-                {/* Let's Encrypt option */}
-                <button
+                {/* Let's Encrypt option (HTTP-01 can't issue wildcards) */}
+                {!isWildcard && <button
                   onClick={() => setSSLSource("letsencrypt")}
                   className={cn(
                     "w-full p-4 rounded-lg border text-left transition-colors",
@@ -738,7 +778,7 @@ export function SSLWizard({
                       </p>
                     </div>
                   </div>
-                </button>
+                </button>}
 
                 {/* Wildcard with DNS-01 challenge option */}
                 <button
@@ -839,8 +879,8 @@ export function SSLWizard({
 
               {/* Actions */}
               <div className="flex justify-between pt-4">
-                <Button variant="secondary" onClick={() => goToStep("check")} icon={ArrowLeft}>
-                  Back
+                <Button variant="secondary" onClick={() => (isWildcard ? onOpenChange(false) : goToStep("check"))} icon={isWildcard ? X : ArrowLeft}>
+                  {isWildcard ? "Cancel" : "Back"}
                 </Button>
                 <Button
                   variant="primary"
@@ -1213,6 +1253,25 @@ export function SSLWizard({
                 </div>
               ) : (
                 <div className="space-y-4">
+                  {sslSource === "dns_challenge" && (
+                    <div>
+                      <div className="flex items-start gap-2">
+                        <Globe className="h-5 w-5 mt-8 text-gray-400" />
+                        <Input
+                          label="Wildcard domain"
+                          value={wildcardDomain}
+                          onChange={(e) => setWildcardDomain(e.target.value.trim().toLowerCase())}
+                          disabled={isWildcard}
+                          className="flex-1"
+                        />
+                      </div>
+                      <p className="text-xs text-gray-500 dark:text-gray-400 ml-7 mt-1">
+                        {wildcardDomain.startsWith("*.")
+                          ? `Covers ${wildcardDomain.slice(2)} and every direct subdomain, including www.`
+                          : "Must start with *. (for example *.example.com)"}
+                      </p>
+                    </div>
+                  )}
                   <div className="flex items-start gap-2">
                     <Mail className="h-5 w-5 mt-8 text-gray-400" />
                     <Input
@@ -1272,7 +1331,7 @@ export function SSLWizard({
                     <Button
                       variant="primary"
                       onClick={saveEmail}
-                      disabled={loading || !email}
+                      disabled={loading || !email || (sslSource === "dns_challenge" && !/^\*\.[^*.\s]+(\.[^*.\s]+)+$/.test(wildcardDomain))}
                       icon={loading ? Loader2 : ArrowRight}
                     >
                       {sslSource === "dns_challenge" ? "Start DNS Challenge" : "Continue"}
@@ -1288,10 +1347,10 @@ export function SSLWizard({
             <div className="space-y-4">
               <div className="text-center mb-4">
                 <h3 className="text-lg font-semibold text-gray-900 dark:text-white">
-                  Add DNS TXT Record
+                  Add DNS TXT Records
                 </h3>
                 <p className="text-sm text-gray-500 dark:text-gray-400">
-                  Add the following TXT record to verify domain ownership
+                  Prove you own {wildcardDomain.slice(2)} by adding these records at your DNS provider
                 </p>
               </div>
 
@@ -1392,9 +1451,9 @@ export function SSLWizard({
                     </h4>
                     <ol className="text-sm text-blue-600 dark:text-blue-400 space-y-1 list-decimal list-inside">
                       <li>Log in to your DNS provider (Cloudflare, GoDaddy, etc.)</li>
-                      <li>Add a new TXT record with the name and value above</li>
+                      <li>Remove any old _acme-challenge records, then add every record above. Many providers add the domain to the name for you, so you only enter the part before it.</li>
                       <li>Wait 1-5 minutes for DNS propagation</li>
-                      <li>Click &quot;Verify TXT Record&quot; to check</li>
+                      <li>Click &quot;Verify Records&quot; to check. Keep this window open: starting again creates new values.</li>
                       <li>Once verified, click &quot;Complete Challenge&quot;</li>
                     </ol>
                   </div>
@@ -1404,7 +1463,7 @@ export function SSLWizard({
                     <div className="p-3 bg-green-50 dark:bg-green-900/20 border border-green-200 dark:border-green-800 rounded-lg flex items-center gap-2">
                       <Check className="h-5 w-5 text-green-500" />
                       <span className="text-sm text-green-700 dark:text-green-400">
-                        TXT record verified! You can now complete the challenge.
+                        All TXT records found. You can now complete the challenge.
                       </span>
                     </div>
                   )}
@@ -1437,14 +1496,11 @@ export function SSLWizard({
                         disabled={loading}
                         icon={loading ? Loader2 : RefreshCw}
                       >
-                        Verify TXT Record
+                        Verify Records
                       </Button>
                       <Button
                         variant="primary"
-                        onClick={() => {
-                          const parentDomain = domain.split('.').slice(-2).join('.');
-                          completeDNSChallenge(`*.${parentDomain}`);
-                        }}
+                        onClick={completeDNSChallenge}
                         disabled={loading || requestStatus === "pending"}
                         icon={loading ? Loader2 : ShieldCheck}
                       >
@@ -1556,10 +1612,18 @@ export function SSLWizard({
                   <Check className="h-4 w-4" />
                   <span>{sslSource === "external" ? "Certificate uploaded and installed" : "Certificate successfully issued by Let's Encrypt"}</span>
                 </p>
-                <p className="flex items-center gap-2 text-green-700 dark:text-green-400">
-                  <Check className="h-4 w-4" />
-                  <span>Nginx configuration updated</span>
-                </p>
+                {(sslSource !== "dns_challenge" || applied) && (
+                  <p className="flex items-center gap-2 text-green-700 dark:text-green-400">
+                    <Check className="h-4 w-4" />
+                    <span>{applied ? `Applied to ${domain}` : "Nginx configuration updated"}</span>
+                  </p>
+                )}
+                {sslSource === "dns_challenge" && (
+                  <p className="flex items-center gap-2 text-yellow-600 dark:text-yellow-400">
+                    <AlertTriangle className="h-4 w-4 shrink-0" />
+                    <span>Wildcard certificates do not renew automatically. Repeat these steps within 90 days.</span>
+                  </p>
+                )}
                 {staging && (
                   <p className="flex items-center gap-2 text-yellow-600 dark:text-yellow-400">
                     <AlertTriangle className="h-4 w-4" />
@@ -1568,7 +1632,11 @@ export function SSLWizard({
                 )}
               </div>
 
-              <p className="text-sm text-gray-500 dark:text-gray-400">
+              {sslSource === "dns_challenge" ? (
+                <p className="text-sm text-gray-500 dark:text-gray-400">
+                  To use it on {applied ? "other proxies" : "a proxy"}, open the proxy and choose Change certificate.
+                </p>
+              ) : <p className="text-sm text-gray-500 dark:text-gray-400">
                 Your site is now accessible via HTTPS at{" "}
                 <a
                   href={`https://${domain}`}
@@ -1578,7 +1646,7 @@ export function SSLWizard({
                 >
                   https://{domain}
                 </a>
-              </p>
+              </p>}
 
               <Button variant="primary" onClick={(e) => { e?.stopPropagation(); onOpenChange(false); }} className="mt-4">
                 Done

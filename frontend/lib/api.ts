@@ -164,6 +164,8 @@ export interface ProxyHost {
   redirect_code?: number;
   ssl_enabled: boolean;
   ssl_expires_at: string | null;
+  /** Names this proxy serves that its certificate isn't valid for */
+  ssl_uncovered_domains?: string[];
   force_ssl: boolean;
   http2_enabled: boolean;
   include_www: boolean;
